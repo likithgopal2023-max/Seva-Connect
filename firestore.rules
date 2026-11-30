@@ -1,0 +1,464 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'likith.gopal2023@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // 1. UserProfile Blueprint (/users/{userId})
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'role', 'locality', 'preferredCategories', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'role', 'locality', 'preferredCategories', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20 &&
+        data.role is string && data.role.size() <= 10 && data.role in ['donor', 'ngo'] &&
+        data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 80 &&
+        data.preferredCategories is list && data.preferredCategories.size() <= 10 &&
+        (data.preferredCategories.size() == 0 || (data.preferredCategories[0] is string && data.preferredCategories[0].size() <= 40)) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'locality', 'preferredCategories', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // 2. AdminRecord Blueprint (/admins/{adminId})
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.createdAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (adminId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // 3. NgoProfile Blueprint (/ngos/{ngoId})
+    function isValidNgoProfile(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'description', 'mission', 'vision', 'category',
+        'foundedYear', 'registrationNumber', 'verificationStatus', 'zone', 'locality',
+        'address', 'pincode', 'landmark', 'latitude', 'longitude', 'contactEmail',
+        'contactPhone', 'website', 'areasServed', 'beneficiariesCount', 'workingHours',
+        'authorizedPersonName', 'logoUrl', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'description', 'mission', 'vision', 'category',
+        'foundedYear', 'registrationNumber', 'verificationStatus', 'zone', 'locality',
+        'address', 'pincode', 'landmark', 'latitude', 'longitude', 'contactEmail',
+        'contactPhone', 'website', 'areasServed', 'beneficiariesCount', 'workingHours',
+        'authorizedPersonName', 'logoUrl', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+      data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+      data.mission is string && data.mission.size() <= 600 &&
+      data.vision is string && data.vision.size() <= 600 &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+      data.foundedYear is int && data.foundedYear >= 1900 && data.foundedYear <= 2030 &&
+      data.registrationNumber is string && data.registrationNumber.size() >= 1 && data.registrationNumber.size() <= 80 &&
+      data.verificationStatus is string && data.verificationStatus.size() <= 20 &&
+      data.verificationStatus in ['pending', 'verified', 'rejected'] &&
+      data.zone is string && data.zone.size() <= 60 &&
+      data.locality is string && data.locality.size() >= 1 && data.locality.size() <= 80 &&
+      data.address is string && data.address.size() >= 1 && data.address.size() <= 300 &&
+      data.pincode is string && data.pincode.size() >= 1 && data.pincode.size() <= 12 &&
+      data.landmark is string && data.landmark.size() <= 120 &&
+      data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+      data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+      data.contactEmail is string && data.contactEmail.size() >= 1 && data.contactEmail.size() <= 150 &&
+      data.contactPhone is string && data.contactPhone.size() >= 1 && data.contactPhone.size() <= 25 &&
+      data.website is string && data.website.size() <= 200 &&
+      data.areasServed is list && data.areasServed.size() <= 10 &&
+      (data.areasServed.size() == 0 || (data.areasServed[0] is string && data.areasServed[0].size() <= 80)) &&
+      data.beneficiariesCount is int && data.beneficiariesCount >= 0 && data.beneficiariesCount <= 10000000 &&
+      data.workingHours is string && data.workingHours.size() <= 100 &&
+      data.authorizedPersonName is string && data.authorizedPersonName.size() <= 100 &&
+      data.logoUrl is string && data.logoUrl.size() <= 300 &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /ngos/{ngoId} {
+      allow get: if isValidId(ngoId) && (
+        existing().verificationStatus == 'verified' ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.verificationStatus == 'verified' ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin();
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(ngoId) &&
+        isValidNgoProfile(incoming()) &&
+        incoming().id == ngoId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().verificationStatus == 'pending' &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(ngoId) &&
+        isValidNgoProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid &&
+            incoming().verificationStatus == existing().verificationStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'mission', 'vision', 'category', 'address',
+              'locality', 'zone', 'pincode', 'landmark', 'latitude', 'longitude',
+              'contactEmail', 'contactPhone', 'website', 'areasServed',
+              'beneficiariesCount', 'workingHours', 'logoUrl', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin() && isValidId(ngoId);
+    }
+
+    // 4. Requirement Blueprint (/requirements/{requirementId})
+    function isValidRequirement(data) {
+      return data.keys().hasAll([
+        'id', 'ngoId', 'ownerId', 'ngoName', 'locality', 'title', 'category',
+        'description', 'quantityNeeded', 'quantityReceived', 'unit', 'priority',
+        'deadline', 'estimatedValue', 'preferredDonationType', 'status',
+        'photoUrl', 'instructions', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ngoId', 'ownerId', 'ngoName', 'locality', 'title', 'category',
+        'description', 'quantityNeeded', 'quantityReceived', 'unit', 'priority',
+        'deadline', 'estimatedValue', 'preferredDonationType', 'status',
+        'photoUrl', 'instructions', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ngoId) &&
+      isValidId(data.ownerId) &&
+      data.ngoName is string && data.ngoName.size() >= 2 && data.ngoName.size() <= 140 &&
+      data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 80 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+      data.description is string && data.description.size() >= 4 && data.description.size() <= 800 &&
+      data.quantityNeeded is int && data.quantityNeeded >= 1 && data.quantityNeeded <= 1000000 &&
+      data.quantityReceived is int && data.quantityReceived >= 0 && data.quantityReceived <= 1000000 &&
+      data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+      data.priority is string && data.priority.size() <= 20 &&
+      data.priority in ['Critical', 'Urgent', 'High', 'Medium', 'Low'] &&
+      data.deadline is string && data.deadline.size() <= 40 &&
+      data.estimatedValue is int && data.estimatedValue >= 0 && data.estimatedValue <= 100000000 &&
+      data.preferredDonationType is string && data.preferredDonationType.size() <= 20 &&
+      data.preferredDonationType in ['Physical', 'Financial', 'Volunteer', 'Any'] &&
+      data.status is string && data.status.size() <= 20 && data.status in ['active', 'fulfilled'] &&
+      data.photoUrl is string && data.photoUrl.size() <= 300 &&
+      data.instructions is string && data.instructions.size() <= 400 &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /requirements/{requirementId} {
+      allow get: if isValidId(requirementId) && (
+        existing().status in ['active', 'fulfilled'] ||
+        (isSignedIn() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status in ['active', 'fulfilled'] ||
+        (isSignedIn() && resource.data.ownerId == request.auth.uid) ||
+        isAdmin();
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(requirementId) &&
+        isValidRequirement(incoming()) &&
+        incoming().id == requirementId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/ngos/$(incoming().ngoId)) &&
+        get(/databases/$(database)/documents/ngos/$(incoming().ngoId)).data.ownerId == request.auth.uid;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(requirementId) &&
+        isValidRequirement(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().status != 'fulfilled' &&
+            existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'quantityNeeded', 'quantityReceived',
+              'priority', 'deadline', 'status', 'instructions', 'updatedAt'
+            ]))
+        );
+      allow delete: if isAdmin() && isValidId(requirementId);
+    }
+
+    // 5. Donation Blueprint (/donations/{donationId})
+    function isValidDonation(data) {
+      return data.keys().hasAll([
+        'id', 'donationCode', 'donorId', 'donorName', 'ngoId', 'ngoOwnerId',
+        'ngoName', 'locality', 'requirementId', 'requirementTitle', 'category',
+        'quantity', 'unit', 'donationType', 'logisticsType', 'scheduledDate',
+        'message', 'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'donationCode', 'donorId', 'donorName', 'ngoId', 'ngoOwnerId',
+        'ngoName', 'locality', 'requirementId', 'requirementTitle', 'category',
+        'quantity', 'unit', 'donationType', 'logisticsType', 'scheduledDate',
+        'message', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.donationCode is string && data.donationCode.size() >= 4 && data.donationCode.size() <= 32 &&
+      isValidId(data.donorId) &&
+      data.donorName is string && data.donorName.size() >= 1 && data.donorName.size() <= 100 &&
+      isValidId(data.ngoId) &&
+      isValidId(data.ngoOwnerId) &&
+      data.ngoName is string && data.ngoName.size() >= 2 && data.ngoName.size() <= 140 &&
+      data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 80 &&
+      isValidId(data.requirementId) &&
+      data.requirementTitle is string && data.requirementTitle.size() >= 2 && data.requirementTitle.size() <= 140 &&
+      data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+      data.quantity is int && data.quantity >= 1 && data.quantity <= 1000000 &&
+      data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+      data.donationType is string && data.donationType.size() <= 20 &&
+      data.donationType in ['Physical', 'Financial', 'Volunteer'] &&
+      data.logisticsType is string && data.logisticsType.size() <= 30 &&
+      data.logisticsType in ['Pickup', 'Drop-off', 'Online Financial Transfer', 'On-site Volunteer'] &&
+      data.scheduledDate is string && data.scheduledDate.size() <= 40 &&
+      data.message is string && data.message.size() <= 400 &&
+      data.status is string && data.status.size() <= 30 &&
+      data.status in ['Request Submitted', 'NGO Accepted', 'Scheduled', 'Donated', 'Received', 'Completed'] &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && (
+        existing().status == 'Completed' ||
+        (isSignedIn() && (existing().donorId == request.auth.uid || existing().ngoOwnerId == request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if resource.data.status == 'Completed' ||
+        (isSignedIn() && (resource.data.donorId == request.auth.uid || resource.data.ngoOwnerId == request.auth.uid)) ||
+        isAdmin();
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(donationId) &&
+        isValidDonation(incoming()) &&
+        incoming().id == donationId &&
+        incoming().donorId == request.auth.uid &&
+        incoming().status == 'Request Submitted' &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/ngos/$(incoming().ngoId)) &&
+        exists(/databases/$(database)/documents/requirements/$(incoming().requirementId));
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(donationId) &&
+        isValidDonation(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().donorId == existing().donorId &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().ngoOwnerId == existing().ngoOwnerId &&
+        incoming().requirementId == existing().requirementId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().status != 'Completed' &&
+            (existing().ngoOwnerId == request.auth.uid || existing().donorId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'scheduledDate', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(donationId);
+    }
+
+    // 6. Favorite Blueprint (/favorites/{favoriteId})
+    function isValidFavorite(data) {
+      return data.keys().hasAll(['id', 'donorId', 'ngoId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'donorId', 'ngoId', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.donorId) &&
+        data.donorId == request.auth.uid &&
+        isValidId(data.ngoId) &&
+        data.createdAt is timestamp;
+    }
+
+    match /favorites/{favoriteId} {
+      allow get: if isSignedIn() && isValidId(favoriteId) && (existing().donorId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.donorId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(favoriteId) &&
+        isValidFavorite(incoming()) &&
+        incoming().id == favoriteId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/ngos/$(incoming().ngoId));
+      allow update: if false;
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(favoriteId) &&
+        (existing().donorId == request.auth.uid || isAdmin());
+    }
+
+    // 7. NgoUpdate Blueprint (/updates/{updateId})
+    function isValidNgoUpdate(data) {
+      return data.keys().hasAll([
+        'id', 'ngoId', 'ownerId', 'ngoName', 'locality', 'title',
+        'description', 'imageUrl', 'dateLabel', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ngoId', 'ownerId', 'ngoName', 'locality', 'title',
+        'description', 'imageUrl', 'dateLabel', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ngoId) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ngoName is string && data.ngoName.size() >= 2 && data.ngoName.size() <= 140 &&
+      data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 80 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.description is string && data.description.size() >= 4 && data.description.size() <= 800 &&
+      data.imageUrl is string && data.imageUrl.size() <= 300 &&
+      data.dateLabel is string && data.dateLabel.size() <= 40 &&
+      data.createdAt is timestamp;
+    }
+
+    match /updates/{updateId} {
+      allow get: if isValidId(updateId) && existing().ngoName.size() >= 2;
+      allow list: if resource.data.ngoName.size() >= 2;
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(updateId) &&
+        isValidNgoUpdate(incoming()) &&
+        incoming().id == updateId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/ngos/$(incoming().ngoId)) &&
+        get(/databases/$(database)/documents/ngos/$(incoming().ngoId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(updateId);
+    }
+
+    // 8. CommunityCampaign Blueprint (/campaigns/{campaignId})
+    function isValidCampaign(data) {
+      return data.keys().hasAll([
+        'id', 'creatorId', 'creatorName', 'title', 'locality', 'category',
+        'targetQuantity', 'collectedQuantity', 'unit', 'ngoName', 'deadline',
+        'status', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'creatorId', 'creatorName', 'title', 'locality', 'category',
+        'targetQuantity', 'collectedQuantity', 'unit', 'ngoName', 'deadline',
+        'status', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.creatorId) &&
+      data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 100 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 80 &&
+      data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+      data.targetQuantity is int && data.targetQuantity >= 1 && data.targetQuantity <= 1000000 &&
+      data.collectedQuantity is int && data.collectedQuantity >= 0 && data.collectedQuantity <= 1000000 &&
+      data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+      data.ngoName is string && data.ngoName.size() >= 2 && data.ngoName.size() <= 140 &&
+      data.deadline is string && data.deadline.size() <= 40 &&
+      data.status is string && data.status.size() <= 20 && data.status in ['active', 'completed'] &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && existing().status in ['active', 'completed'];
+      allow list: if resource.data.status in ['active', 'completed'];
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().id == campaignId &&
+        incoming().creatorId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(campaignId) &&
+        isValidCampaign(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().status != 'completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['collectedQuantity', 'status', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(campaignId);
+    }
+
+    // 9. NotificationItem Blueprint (/notifications/{notificationId})
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'message', 'type', 'read', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.message is string && data.message.size() >= 2 && data.message.size() <= 400 &&
+        data.type is string && data.type.size() <= 20 &&
+        data.type in ['requirement', 'urgent', 'donation', 'fulfilled', 'volunteer'] &&
+        data.read is bool &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isVerifiedEmail() && isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == notificationId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(incoming().userId));
+      allow update: if isSignedIn() && isVerifiedEmail() && isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']))
+        );
+      allow delete: if isSignedIn() && isVerifiedEmail() && isValidId(notificationId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+    }
+  }
+}

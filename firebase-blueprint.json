@@ -1,0 +1,683 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile storing donor or NGO account settings, preferred Bengaluru locality, and contact details.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "role": {
+          "type": "string",
+          "enum": ["donor", "ngo"]
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "preferredCategories": {
+          "type": "array",
+          "description": "Up to 10 preferred donation categories"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "email", "phone", "role", "locality", "preferredCategories", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator lookup document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "NgoProfile": {
+      "title": "NgoProfile",
+      "description": "Registered NGO organization profile with Bengaluru locality, coordinates, verification level, and mission.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "mission": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "vision": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "foundedYear": {
+          "type": "number"
+        },
+        "registrationNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["pending", "verified", "rejected"]
+        },
+        "zone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "pincode": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "landmark": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "latitude": {
+          "type": "number"
+        },
+        "longitude": {
+          "type": "number"
+        },
+        "contactEmail": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 25
+        },
+        "website": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "areasServed": {
+          "type": "array",
+          "description": "Up to 10 Bengaluru localities served"
+        },
+        "beneficiariesCount": {
+          "type": "number"
+        },
+        "workingHours": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "authorizedPersonName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "description",
+        "mission",
+        "vision",
+        "category",
+        "foundedYear",
+        "registrationNumber",
+        "verificationStatus",
+        "zone",
+        "locality",
+        "address",
+        "pincode",
+        "landmark",
+        "latitude",
+        "longitude",
+        "contactEmail",
+        "contactPhone",
+        "website",
+        "areasServed",
+        "beneficiariesCount",
+        "workingHours",
+        "authorizedPersonName",
+        "logoUrl",
+        "createdAt"
+      ]
+    },
+    "Requirement": {
+      "title": "Requirement",
+      "description": "Specific resource requirement published by an NGO in Bengaluru.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "quantityNeeded": {
+          "type": "number"
+        },
+        "quantityReceived": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["Critical", "Urgent", "High", "Medium", "Low"]
+        },
+        "deadline": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "estimatedValue": {
+          "type": "number"
+        },
+        "preferredDonationType": {
+          "type": "string",
+          "enum": ["Physical", "Financial", "Volunteer", "Any"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "fulfilled"]
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ngoId",
+        "ownerId",
+        "ngoName",
+        "locality",
+        "title",
+        "category",
+        "description",
+        "quantityNeeded",
+        "quantityReceived",
+        "unit",
+        "priority",
+        "deadline",
+        "estimatedValue",
+        "preferredDonationType",
+        "status",
+        "photoUrl",
+        "instructions",
+        "createdAt"
+      ]
+    },
+    "Donation": {
+      "title": "Donation",
+      "description": "Tracked donation pledge and fulfillment timeline from a donor to an NGO requirement.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "donationCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "donorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "donorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ngoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoOwnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "requirementId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requirementTitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "donationType": {
+          "type": "string",
+          "enum": ["Physical", "Financial", "Volunteer"]
+        },
+        "logisticsType": {
+          "type": "string",
+          "enum": ["Pickup", "Drop-off", "Online Financial Transfer", "On-site Volunteer"]
+        },
+        "scheduledDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Request Submitted", "NGO Accepted", "Scheduled", "Donated", "Received", "Completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "donationCode",
+        "donorId",
+        "donorName",
+        "ngoId",
+        "ngoOwnerId",
+        "ngoName",
+        "locality",
+        "requirementId",
+        "requirementTitle",
+        "category",
+        "quantity",
+        "unit",
+        "donationType",
+        "logisticsType",
+        "scheduledDate",
+        "message",
+        "status",
+        "createdAt"
+      ]
+    },
+    "Favorite": {
+      "title": "Favorite",
+      "description": "Saved/favorited NGO record for a donor.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "donorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "donorId", "ngoId", "createdAt"]
+    },
+    "NgoUpdate": {
+      "title": "NgoUpdate",
+      "description": "Field impact update posted by an NGO.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ngoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "dateLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ngoId",
+        "ownerId",
+        "ngoName",
+        "locality",
+        "title",
+        "description",
+        "imageUrl",
+        "dateLabel",
+        "createdAt"
+      ]
+    },
+    "CommunityCampaign": {
+      "title": "CommunityCampaign",
+      "description": "Neighborhood-led community donation drive in Bengaluru.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "locality": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "targetQuantity": {
+          "type": "number"
+        },
+        "collectedQuantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "ngoName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "deadline": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "creatorId",
+        "creatorName",
+        "title",
+        "locality",
+        "category",
+        "targetQuantity",
+        "collectedQuantity",
+        "unit",
+        "ngoName",
+        "deadline",
+        "status",
+        "createdAt"
+      ]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification for a donor or NGO user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "type": {
+          "type": "string",
+          "enum": ["requirement", "urgent", "donation", "fulfilled", "volunteer"]
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "title", "message", "type", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Isolated user profiles accessible only to the document owner or platform admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Administrator registry for RBAC lookups."
+    },
+    "/ngos/{ngoId}": {
+      "schema": { "$ref": "#/entities/NgoProfile" },
+      "description": "Registered NGO profiles across Bengaluru localities."
+    },
+    "/requirements/{requirementId}": {
+      "schema": { "$ref": "#/entities/Requirement" },
+      "description": "Resource requirements published by NGOs."
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/Donation" },
+      "description": "Donations submitted by donors and tracked by NGOs."
+    },
+    "/favorites/{favoriteId}": {
+      "schema": { "$ref": "#/entities/Favorite" },
+      "description": "Donor saved/favorited NGOs."
+    },
+    "/updates/{updateId}": {
+      "schema": { "$ref": "#/entities/NgoUpdate" },
+      "description": "Impact updates published by NGOs."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/CommunityCampaign" },
+      "description": "Hyperlocal community donation campaigns."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Per-user in-app notifications."
+    }
+  }
+}

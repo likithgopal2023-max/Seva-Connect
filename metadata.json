@@ -1,0 +1,6 @@
+{
+  "name": "Seva Connect – NGO & Donor Community Platform",
+  "description": "A hyperlocal social-impact platform connecting verified NGOs across Bengaluru localities with neighborhood donors, urgent resource requirements, transparent donation tracking, and community campaigns.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

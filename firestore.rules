@@ -99,10 +99,12 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'ownerId', 'name', 'description', 'mission', 'vision', 'category',
-        'foundedYear', 'registrationNumber', 'verificationStatus', 'zone', 'locality',
-        'address', 'pincode', 'landmark', 'latitude', 'longitude', 'contactEmail',
-        'contactPhone', 'website', 'areasServed', 'beneficiariesCount', 'workingHours',
-        'authorizedPersonName', 'logoUrl', 'createdAt', 'updatedAt'
+        'secondaryCategories', 'foundedYear', 'registrationNumber', 'govRegistrationId',
+        'panNumber', 'verificationStatus', 'zone', 'locality', 'address', 'pincode',
+        'landmark', 'latitude', 'longitude', 'contactEmail', 'contactPhone', 'website',
+        'areasServed', 'beneficiariesCount', 'currentActivities', 'workingHours',
+        'authorizedPersonName', 'authorizedPersonContact', 'ngoUsername', 'approvedAt',
+        'logoUrl', 'coverImageUrl', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.ownerId) &&
@@ -111,8 +113,15 @@ service cloud.firestore {
       data.mission is string && data.mission.size() <= 600 &&
       data.vision is string && data.vision.size() <= 600 &&
       data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+      (!('secondaryCategories' in data) || (
+        data.secondaryCategories is list &&
+        data.secondaryCategories.size() <= 12 &&
+        (data.secondaryCategories.size() == 0 || (data.secondaryCategories[0] is string && data.secondaryCategories[0].size() <= 60))
+      )) &&
       data.foundedYear is int && data.foundedYear >= 1900 && data.foundedYear <= 2030 &&
       data.registrationNumber is string && data.registrationNumber.size() >= 1 && data.registrationNumber.size() <= 80 &&
+      (!('govRegistrationId' in data) || (data.govRegistrationId is string && data.govRegistrationId.size() <= 80)) &&
+      (!('panNumber' in data) || (data.panNumber is string && data.panNumber.size() <= 30)) &&
       data.verificationStatus is string && data.verificationStatus.size() <= 20 &&
       data.verificationStatus in ['pending', 'verified', 'rejected'] &&
       data.zone is string && data.zone.size() <= 60 &&
@@ -128,9 +137,14 @@ service cloud.firestore {
       data.areasServed is list && data.areasServed.size() <= 10 &&
       (data.areasServed.size() == 0 || (data.areasServed[0] is string && data.areasServed[0].size() <= 80)) &&
       data.beneficiariesCount is int && data.beneficiariesCount >= 0 && data.beneficiariesCount <= 10000000 &&
+      (!('currentActivities' in data) || (data.currentActivities is string && data.currentActivities.size() <= 600)) &&
       data.workingHours is string && data.workingHours.size() <= 100 &&
       data.authorizedPersonName is string && data.authorizedPersonName.size() <= 100 &&
+      (!('authorizedPersonContact' in data) || (data.authorizedPersonContact is string && data.authorizedPersonContact.size() <= 25)) &&
+      (!('ngoUsername' in data) || (data.ngoUsername is string && data.ngoUsername.size() <= 80)) &&
+      (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40)) &&
       data.logoUrl is string && data.logoUrl.size() <= 300 &&
+      (!('coverImageUrl' in data) || (data.coverImageUrl is string && data.coverImageUrl.size() <= 300)) &&
       data.createdAt is timestamp &&
       (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -160,12 +174,49 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid &&
             incoming().verificationStatus == existing().verificationStatus &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'mission', 'vision', 'category', 'address',
-              'locality', 'zone', 'pincode', 'landmark', 'latitude', 'longitude',
-              'contactEmail', 'contactPhone', 'website', 'areasServed',
-              'beneficiariesCount', 'workingHours', 'logoUrl', 'updatedAt'
+              'name', 'description', 'mission', 'vision', 'category', 'secondaryCategories',
+              'address', 'locality', 'zone', 'pincode', 'landmark', 'latitude', 'longitude',
+              'contactEmail', 'contactPhone', 'website', 'areasServed', 'beneficiariesCount',
+              'currentActivities', 'workingHours', 'logoUrl', 'coverImageUrl', 'updatedAt'
             ]))
         );
+      allow delete: if isAdmin() && isValidId(ngoId);
+    }
+
+    // 3B. NgoCredential Blueprint (/ngoCredentials/{ngoId}) - Strictly private
+    function isValidNgoCredential(data) {
+      return data.keys().hasAll([
+        'id', 'ngoId', 'ownerId', 'ngoUsername', 'ngoPassword', 'approvedAt', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ngoId', 'ownerId', 'ngoUsername', 'ngoPassword', 'approvedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ngoId) &&
+      isValidId(data.ownerId) &&
+      data.ngoUsername is string && data.ngoUsername.size() >= 3 && data.ngoUsername.size() <= 80 &&
+      data.ngoPassword is string && data.ngoPassword.size() >= 4 && data.ngoPassword.size() <= 80 &&
+      data.approvedAt is string && data.approvedAt.size() <= 40 &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /ngoCredentials/{ngoId} {
+      allow get: if isSignedIn() && isValidId(ngoId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isAdmin() && isValidId(ngoId) &&
+        isValidNgoCredential(incoming()) &&
+        incoming().id == ngoId &&
+        incoming().ngoId == ngoId &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/ngos/$(ngoId));
+      allow update: if isAdmin() && isValidId(ngoId) &&
+        isValidNgoCredential(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(ngoId);
     }
 
@@ -173,7 +224,7 @@ service cloud.firestore {
     function isValidRequirement(data) {
       return data.keys().hasAll([
         'id', 'ngoId', 'ownerId', 'ngoName', 'locality', 'title', 'category',
-        'description', 'quantityNeeded', 'quantityReceived', 'unit', 'priority',
+        'description', 'quantityNeeded', 'quantityReceived', 'unit',
         'deadline', 'estimatedValue', 'preferredDonationType', 'status',
         'photoUrl', 'instructions', 'createdAt'
       ]) &&
@@ -194,8 +245,7 @@ service cloud.firestore {
       data.quantityNeeded is int && data.quantityNeeded >= 1 && data.quantityNeeded <= 1000000 &&
       data.quantityReceived is int && data.quantityReceived >= 0 && data.quantityReceived <= 1000000 &&
       data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
-      data.priority is string && data.priority.size() <= 20 &&
-      data.priority in ['Critical', 'Urgent', 'High', 'Medium', 'Low'] &&
+      (!('priority' in data) || (data.priority is string && data.priority.size() <= 20 && data.priority in ['Critical', 'Urgent', 'High', 'Medium', 'Low'])) &&
       data.deadline is string && data.deadline.size() <= 40 &&
       data.estimatedValue is int && data.estimatedValue >= 0 && data.estimatedValue <= 100000000 &&
       data.preferredDonationType is string && data.preferredDonationType.size() <= 20 &&
@@ -234,7 +284,7 @@ service cloud.firestore {
           (existing().status != 'fulfilled' &&
             existing().ownerId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'description', 'quantityNeeded', 'quantityReceived',
+              'title', 'category', 'description', 'quantityNeeded', 'quantityReceived',
               'priority', 'deadline', 'status', 'instructions', 'updatedAt'
             ]))
         );

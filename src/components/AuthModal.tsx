@@ -33,6 +33,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     loginWithGoogle,
     registerDonorAccount,
     selectedLocality,
+    ngos,
   } = usePlatform();
 
   // 3 Distinct Login Portals: Donor | NGO | Admin
@@ -129,12 +130,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onSuccessNavigate('dashboard');
   };
 
-  const handleGoogleSignIn = async (role: 'donor' | 'ngo') => {
+  const handleGoogleSignIn = async (role: 'donor' | 'ngo' | 'admin') => {
     setAuthError('');
     try {
-      await loginWithGoogle(role, locality, selectedCategories);
+      const profile = await loginWithGoogle(role, locality, selectedCategories);
       onClose();
-      onSuccessNavigate(role === 'ngo' ? 'register-ngo' : 'dashboard');
+      if (role === 'ngo') {
+        const hasOwnedNgo = ngos.some((n) => n.ownerId === profile.uid);
+        onSuccessNavigate(hasOwnedNgo ? 'dashboard' : 'register-ngo');
+      } else {
+        onSuccessNavigate('dashboard');
+      }
     } catch (err) {
       setAuthError(
         err instanceof Error
@@ -461,6 +467,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             </form>
 
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => handleGoogleSignIn('ngo')}
+                className="w-full py-2 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Continue with Google Sign-In (View / Register NGO)
+              </button>
+              <p className="text-[11px] text-slate-500 text-center">
+                Use Google Sign-In to submit your NGO to the live directory or check your pending/approved NGO status.
+              </p>
+            </div>
+
             <div className="pt-3 border-t border-slate-200 flex items-center justify-between text-xs">
               <span className="text-slate-600">Haven’t registered your NGO yet?</span>
               <button
@@ -529,6 +548,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Sign In to Admin Panel
               </button>
             </form>
+
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => handleGoogleSignIn('admin')}
+                className="w-full py-2 px-3 text-xs font-semibold text-slate-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-lg"
+              >
+                Continue with Google Sign-In (Admin Live Sync)
+              </button>
+              <p className="text-[11px] text-slate-500 text-center">
+                Sign in with your verified Admin Google account to view and approve pending NGOs across all devices.
+              </p>
+            </div>
           </div>
         )}
       </div>

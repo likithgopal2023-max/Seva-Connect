@@ -19,9 +19,17 @@ export const NgoRegistrationView: React.FC<NgoRegistrationViewProps> = ({
   onComplete,
   onCancel,
 }) => {
-  const { registerNewNgo, verifiedNgos, verifiedRequirements } = usePlatform();
+  const {
+    registerNewNgo,
+    verifiedNgos,
+    verifiedRequirements,
+    firebaseUser,
+    loginWithGoogle,
+  } = usePlatform();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [submittedNgo, setSubmittedNgo] = useState<NgoProfile | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
 
   // Step 1 – Basic Information
   const [name, setName] = useState('');
@@ -100,11 +108,34 @@ export const NgoRegistrationView: React.FC<NgoRegistrationViewProps> = ({
     }
   };
 
-  const handleFinalSubmit = (e: React.FormEvent) => {
+  const handleGoogleSignInForNgo = async () => {
+    setErrorMsg('');
+    setIsSigningIn(true);
+    try {
+      await loginWithGoogle('ngo', locality, [category, ...secondaryCategories]);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Google Sign-In popup was closed before completing.'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     if (!govRegistrationId.trim() || !authorizedPersonName.trim() || !authorizedPersonContact.trim()) {
       setErrorMsg('Please complete all mandatory verification fields.');
+      return;
+    }
+
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setErrorMsg(
+        'Please sign in with Google above before submitting so your NGO is saved to the live directory and visible to the Admin.'
+      );
       return;
     }
 
@@ -113,38 +144,49 @@ export const NgoRegistrationView: React.FC<NgoRegistrationViewProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const created = registerNewNgo({
-      name: name.trim(),
-      description: description.trim(),
-      logoUrl,
-      coverImageUrl: logoUrl,
-      foundedYear: Number(foundedYear) || 2020,
-      category,
-      secondaryCategories: secondaryCategories.filter((c) => c !== category),
-      registrationNumber: registrationNumber.trim(),
-      website: website.trim() || 'https://sevaconnect.example.org',
-      contactEmail: contactEmail.trim(),
-      contactPhone: contactPhone.trim(),
-      zone,
-      locality,
-      address: address.trim(),
-      pincode: pincode.trim(),
-      landmark: landmark.trim() || `Near ${locality} Main Road`,
-      latitude: coords.latitude,
-      longitude: coords.longitude,
-      mission: mission.trim(),
-      vision: vision.trim(),
-      areasServed: areasServed.length > 0 ? areasServed : [locality],
-      beneficiariesCount: Number(beneficiariesCount) || 100,
-      currentActivities: currentActivities.trim(),
-      workingHours: workingHours.trim(),
-      govRegistrationId: govRegistrationId.trim(),
-      panNumber: panNumber.trim(),
-      authorizedPersonName: authorizedPersonName.trim(),
-      authorizedPersonContact: authorizedPersonContact.trim(),
-    });
+    setIsSubmitting(true);
+    try {
+      const created = await registerNewNgo({
+        name: name.trim(),
+        description: description.trim(),
+        logoUrl,
+        coverImageUrl: logoUrl,
+        foundedYear: Number(foundedYear) || 2020,
+        category,
+        secondaryCategories: secondaryCategories.filter((c) => c !== category),
+        registrationNumber: registrationNumber.trim(),
+        website: website.trim() || 'https://sevaconnect.example.org',
+        contactEmail: contactEmail.trim(),
+        contactPhone: contactPhone.trim(),
+        zone,
+        locality,
+        address: address.trim(),
+        pincode: pincode.trim(),
+        landmark: landmark.trim() || `Near ${locality} Main Road`,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        mission: mission.trim(),
+        vision: vision.trim(),
+        areasServed: areasServed.length > 0 ? areasServed : [locality],
+        beneficiariesCount: Number(beneficiariesCount) || 100,
+        currentActivities: currentActivities.trim(),
+        workingHours: workingHours.trim(),
+        govRegistrationId: govRegistrationId.trim(),
+        panNumber: panNumber.trim(),
+        authorizedPersonName: authorizedPersonName.trim(),
+        authorizedPersonContact: authorizedPersonContact.trim(),
+      });
 
-    setSubmittedNgo(created);
+      setSubmittedNgo(created);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Could not save NGO registration: ${err.message}`
+          : 'Could not save NGO registration to the database. Please try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (submittedNgo) {
@@ -249,6 +291,32 @@ export const NgoRegistrationView: React.FC<NgoRegistrationViewProps> = ({
           </div>
         ))}
       </div>
+
+      {!firebaseUser || !firebaseUser.emailVerified ? (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 text-xs text-amber-950">
+            <p className="font-bold">Sign in with Google to save your NGO to the live website</p>
+            <p className="text-amber-900">
+              Signing in connects your registration to the shared database so the Admin can see and approve your NGO on any device.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={handleGoogleSignInForNgo}
+            className="px-4 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0"
+          >
+            {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+          </button>
+        </div>
+      ) : (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-2">
+          <span>
+            Signed in as <strong>{firebaseUser.email}</strong> — your NGO will be submitted directly to the Admin verification queue.
+          </span>
+          <span className="font-semibold text-emerald-800 shrink-0">Connected</span>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 font-medium">
@@ -766,9 +834,10 @@ export const NgoRegistrationView: React.FC<NgoRegistrationViewProps> = ({
           ) : (
             <button
               type="submit"
-              className="px-6 py-2.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg"
+              disabled={isSubmitting}
+              className="px-6 py-2.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 rounded-lg"
             >
-              Submit NGO Registration for Verification
+              {isSubmitting ? 'Submitting to Database...' : 'Submit NGO Registration for Verification'}
             </button>
           )}
         </div>

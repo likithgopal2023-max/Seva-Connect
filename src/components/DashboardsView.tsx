@@ -56,6 +56,9 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
 }) => {
   const {
     currentUser,
+    isFirebaseAdmin,
+    firebaseUser,
+    loginWithGoogle,
     selectedLocality,
     setSelectedLocality,
     ngos,
@@ -74,6 +77,9 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
     verifyNgoAsAdmin,
     deleteRequirementAsAdmin,
   } = usePlatform();
+
+  const [adminActionError, setAdminActionError] = useState('');
+  const [adminActionBusyId, setAdminActionBusyId] = useState<string | null>(null);
 
   // NGO Dashboard Add Requirement Modal State
   const [showAddReqModal, setShowAddReqModal] = useState(false);
@@ -639,17 +645,28 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
     if (!myNgo) {
       return (
         <div className="max-w-2xl mx-auto px-4 py-16 text-center space-y-4">
-          <h2 className="text-xl font-bold text-slate-900">No Verified NGO Profile Found</h2>
+          <h2 className="text-xl font-bold text-slate-900">No Registered NGO Profile Found</h2>
           <p className="text-xs text-slate-600">
-            Please register your NGO and wait for Admin approval to receive your unique login credentials.
+            Register your NGO to submit it for Admin approval, or sign in with the Google account you used to register.
           </p>
-          <button
-            type="button"
-            onClick={onOpenNgoRegistration}
-            className="px-4 py-2.5 text-xs font-semibold text-white bg-emerald-800 rounded-lg"
-          >
-            Register Your NGO
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onOpenNgoRegistration}
+              className="px-4 py-2.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg"
+            >
+              Register Your NGO
+            </button>
+            {!firebaseUser && (
+              <button
+                type="button"
+                onClick={() => void loginWithGoogle('ngo', selectedLocality)}
+                className="px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
+              >
+                Sign in with Google
+              </button>
+            )}
+          </div>
         </div>
       );
     }
@@ -796,6 +813,33 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* NGO Status & Issued Credentials Banner */}
+        {myNgo.verificationStatus === 'pending' ? (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1">
+            <p className="font-bold">Verification Pending — Waiting for Admin Approval</p>
+            <p className="text-amber-900">
+              Your NGO <strong>{myNgo.name}</strong> ({myNgo.locality}) is saved and visible in the Admin verification queue. Once the Admin approves it, it will appear in the public directory and your unique NGO Username &amp; Password will show here.
+            </p>
+          </div>
+        ) : myNgo.verificationStatus === 'verified' && myNgo.ngoUsername && myNgo.ngoPassword ? (
+          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="space-y-0.5 text-emerald-950">
+              <p className="font-bold">Approved NGO Login Credentials</p>
+              <p className="text-emerald-900">
+                Use these Admin-issued credentials anytime in the NGO Login portal:
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 font-mono">
+              <span className="px-3 py-1.5 rounded bg-white border border-emerald-300 text-slate-900">
+                Username: <strong className="text-emerald-900">{myNgo.ngoUsername}</strong>
+              </span>
+              <span className="px-3 py-1.5 rounded bg-white border border-emerald-300 text-slate-900">
+                Password: <strong className="text-emerald-900">{myNgo.ngoPassword}</strong>
+              </span>
+            </div>
+          </div>
+        ) : null}
 
         {/* NGO Selected Categories Drawer */}
         {showEditNgoCategories && (
@@ -1568,6 +1612,38 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
 
       {adminTab === 'verification' && (
         <div className="space-y-5">
+          {!isFirebaseAdmin && (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs text-amber-950">
+                <p className="font-bold">Connect Admin Google Account to Sync Registered NGOs</p>
+                <p className="text-amber-900">
+                  You are signed in locally. Sign in with your verified Admin Google account to view pending NGOs submitted on other devices and save approvals to the live database.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  setAdminActionError('');
+                  try {
+                    await loginWithGoogle('admin', selectedLocality);
+                  } catch (err) {
+                    setAdminActionError(
+                      err instanceof Error ? err.message : 'Google Sign-In failed.'
+                    );
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg shrink-0"
+              >
+                Sign in with Google (Admin Sync)
+              </button>
+            </div>
+          )}
+
+          {adminActionError && (
+            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 font-medium">
+              {adminActionError}
+            </div>
+          )}
           {/* Newly Approved NGO Credentials Banner (Shown only right when Admin approves an NGO) */}
           {lastIssuedCredentials && (
             <div className="p-5 rounded-xl bg-emerald-50 border-2 border-emerald-600 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1651,16 +1727,46 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => verifyNgoAsAdmin(ngo.id, 'verified')}
-                        className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg inline-flex items-center gap-1.5"
+                        disabled={adminActionBusyId === ngo.id}
+                        onClick={async () => {
+                          setAdminActionError('');
+                          setAdminActionBusyId(ngo.id);
+                          try {
+                            await verifyNgoAsAdmin(ngo.id, 'verified');
+                          } catch (err) {
+                            setAdminActionError(
+                              err instanceof Error ? err.message : 'Failed to approve NGO.'
+                            );
+                          } finally {
+                            setAdminActionBusyId(null);
+                          }
+                        }}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 rounded-lg inline-flex items-center gap-1.5"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Approve & Generate Username/Password</span>
+                        <span>
+                          {adminActionBusyId === ngo.id
+                            ? 'Approving...'
+                            : 'Approve & Generate Username/Password'}
+                        </span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => verifyNgoAsAdmin(ngo.id, 'rejected')}
-                        className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg inline-flex items-center gap-1"
+                        disabled={adminActionBusyId === ngo.id}
+                        onClick={async () => {
+                          setAdminActionError('');
+                          setAdminActionBusyId(ngo.id);
+                          try {
+                            await verifyNgoAsAdmin(ngo.id, 'rejected');
+                          } catch (err) {
+                            setAdminActionError(
+                              err instanceof Error ? err.message : 'Failed to reject NGO.'
+                            );
+                          } finally {
+                            setAdminActionBusyId(null);
+                          }
+                        }}
+                        className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-60 border border-red-200 rounded-lg inline-flex items-center gap-1"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         <span>Reject</span>
@@ -1680,6 +1786,102 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Verified NGOs Directory & Issued Credentials */}
+          <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+            <div className="p-5 border-b border-slate-200">
+              <h2 className="text-lg font-bold text-slate-900">
+                Approved & Verified NGOs ({verifiedNgos.length})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Visible to all donors on the public directory, map, and landing page.
+              </p>
+            </div>
+            {verifiedNgos.length > 0 ? (
+              <div className="divide-y divide-slate-200">
+                {verifiedNgos.map((ngo) => (
+                  <div
+                    key={ngo.id}
+                    className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-emerald-800 inline-flex items-center gap-1">
+                          <ShieldCheck className="w-3.5 h-3.5" /> Verified
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-slate-700">{ngo.locality}</span>
+                        <span>·</span>
+                        <span className="text-slate-500">
+                          {[ngo.category, ...(ngo.secondaryCategories || [])].join(', ')}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-bold text-slate-900">{ngo.name}</h3>
+                      <p className="text-xs text-slate-600">
+                        {ngo.contactEmail} · {ngo.contactPhone} · Reg: {ngo.registrationNumber}
+                      </p>
+                      {(ngo.ngoUsername || ngo.ngoPassword) && (
+                        <div className="flex flex-wrap gap-3 text-[11px] font-mono pt-1 text-emerald-900">
+                          {ngo.ngoUsername && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200">
+                              Username: <strong>{ngo.ngoUsername}</strong>
+                            </span>
+                          )}
+                          {ngo.ngoPassword && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200">
+                              Password: <strong>{ngo.ngoPassword}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectNgo(ngo)}
+                      className="px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg shrink-0"
+                    >
+                      View Public Profile
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-center text-xs text-slate-500">
+                No verified NGOs yet. Approve a pending NGO above to make it visible across the website.
+              </div>
+            )}
+          </div>
+
+          {rejectedNgos.length > 0 && (
+            <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+              <div className="p-4 border-b border-slate-200">
+                <h2 className="text-sm font-bold text-slate-900">
+                  Rejected NGO Applications ({rejectedNgos.length})
+                </h2>
+              </div>
+              <div className="divide-y divide-slate-200">
+                {rejectedNgos.map((ngo) => (
+                  <div
+                    key={ngo.id}
+                    className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div>
+                      <strong className="text-slate-900">{ngo.name}</strong>
+                      <span className="text-slate-500"> · {ngo.locality} · {ngo.registrationNumber}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={adminActionBusyId === ngo.id}
+                      onClick={() => void verifyNgoAsAdmin(ngo.id, 'verified')}
+                      className="px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg"
+                    >
+                      Approve Now
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -9,9 +9,12 @@ import {
   collection,
   doc,
   setDoc,
+  updateDoc,
+  deleteDoc,
   onSnapshot,
   query,
   where,
+  limit,
   serverTimestamp,
   getDoc,
 } from 'firebase/firestore';
@@ -31,6 +34,8 @@ import {
 } from '../types';
 import { ADMIN_USER_PROFILE, BENGALURU_IMAGES } from '../data/bengaluruData';
 
+const ADMIN_EMAIL = 'likith.gopal2023@gmail.com';
+
 export interface IssuedNgoCredentials {
   ngoId: string;
   ngoName: string;
@@ -40,8 +45,54 @@ export interface IssuedNgoCredentials {
   approvedAt: string;
 }
 
+interface RemoteNgoCredential {
+  id: string;
+  ngoId: string;
+  ownerId: string;
+  ngoUsername: string;
+  ngoPassword: string;
+  approvedAt: string;
+}
+
+function toIsoString(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function normalizeNgoDoc(raw: Record<string, unknown>): NgoProfile {
+  return {
+    ...(raw as unknown as NgoProfile),
+    createdAt: toIsoString(raw.createdAt),
+    secondaryCategories: Array.isArray(raw.secondaryCategories)
+      ? (raw.secondaryCategories as string[])
+      : [],
+    areasServed: Array.isArray(raw.areasServed)
+      ? (raw.areasServed as string[])
+      : [String(raw.locality || 'HSR Layout')],
+  };
+}
+
+function normalizeRequirementDoc(raw: Record<string, unknown>): Requirement {
+  return {
+    ...(raw as unknown as Requirement),
+    createdAt: toIsoString(raw.createdAt),
+  };
+}
+
+function normalizeUpdateDoc(raw: Record<string, unknown>): NgoUpdate {
+  return {
+    ...(raw as unknown as NgoUpdate),
+    createdAt: toIsoString(raw.createdAt),
+  };
+}
+
 interface PlatformContextType {
   currentUser: UserProfile | null;
+  firebaseUser: FirebaseUser | null;
+  isFirebaseAdmin: boolean;
   authReady: boolean;
   selectedLocality: string;
   setSelectedLocality: (loc: string) => void;
@@ -66,7 +117,11 @@ interface PlatformContextType {
     usernameOrEmail: string,
     password: string
   ) => { success: boolean; error?: string };
-  loginWithGoogle: (intendedRole?: 'donor' | 'ngo', locality?: string, categories?: string[]) => Promise<void>;
+  loginWithGoogle: (
+    intendedRole?: 'donor' | 'ngo' | 'admin',
+    locality?: string,
+    categories?: string[]
+  ) => Promise<UserProfile>;
   registerDonorAccount: (data: {
     name: string;
     email: string;
@@ -89,8 +144,8 @@ interface PlatformContextType {
   updateDonationStatus: (donationId: string, newStatus: DonationStatus) => void;
   registerNewNgo: (
     ngoData: Omit<NgoProfile, 'id' | 'ownerId' | 'verificationStatus' | 'createdAt'>
-  ) => NgoProfile;
-  updateNgoCategories: (ngoId: string, secondaryCategories: string[]) => void;
+  ) => Promise<NgoProfile>;
+  updateNgoCategories: (ngoId: string, secondaryCategories: string[]) => Promise<void>;
   addRequirement: (reqData: Omit<Requirement, 'id' | 'ownerId' | 'status' | 'createdAt'>) => Requirement;
   updateRequirementProgress: (reqId: string, quantityReceived: number, status?: 'active' | 'fulfilled') => void;
   postNgoUpdate: (updData: {
@@ -101,7 +156,7 @@ interface PlatformContextType {
     description: string;
     imageUrl?: string;
   }) => void;
-  verifyNgoAsAdmin: (ngoId: string, status: VerificationStatus) => IssuedNgoCredentials | null;
+  verifyNgoAsAdmin: (ngoId: string, status: VerificationStatus) => Promise<IssuedNgoCredentials | null>;
   deleteRequirementAsAdmin: (reqId: string) => void;
   contributeToCampaign: (campaignId: string, amount: number) => void;
   createCommunityCampaign: (data: {
@@ -146,15 +201,15 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authReady, setAuthReady] = useState<boolean>(false);
   const [selectedLocality, setSelectedLocality] = useState<string>('HSR Layout');
 
-  // Clean state with zero pre-populated demo NGOs or verified NGOs
-  const [ngos, setNgos] = useState<NgoProfile[]>(() => loadStored<NgoProfile[]>(STORAGE_KEYS.NGOS, []));
-  const [requirements, setRequirements] = useState<Requirement[]>(() =>
+  // Local fallback/optimistic state
+  const [localNgos, setLocalNgos] = useState<NgoProfile[]>(() => loadStored<NgoProfile[]>(STORAGE_KEYS.NGOS, []));
+  const [localRequirements, setLocalRequirements] = useState<Requirement[]>(() =>
     loadStored<Requirement[]>(STORAGE_KEYS.REQS, [])
   );
   const [donations, setDonations] = useState<Donation[]>(() =>
     loadStored<Donation[]>(STORAGE_KEYS.DONATIONS, [])
   );
-  const [updates, setUpdates] = useState<NgoUpdate[]>(() =>
+  const [localUpdates, setLocalUpdates] = useState<NgoUpdate[]>(() =>
     loadStored<NgoUpdate[]>(STORAGE_KEYS.UPDATES, [])
   );
   const [campaigns, setCampaigns] = useState<CommunityCampaign[]>(() =>
@@ -171,18 +226,32 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
   const [lastIssuedCredentials, setLastIssuedCredentials] = useState<IssuedNgoCredentials | null>(null);
 
-  // Persist user-created state to localStorage
+  // Live Firestore snapshots separated by scope to prevent stale cross-role overwrites
+  const [remoteVerifiedNgos, setRemoteVerifiedNgos] = useState<NgoProfile[]>([]);
+  const [remoteOwnedNgos, setRemoteOwnedNgos] = useState<NgoProfile[]>([]);
+  const [remoteAdminNgos, setRemoteAdminNgos] = useState<NgoProfile[]>([]);
+  const [remoteCredentials, setRemoteCredentials] = useState<Record<string, RemoteNgoCredential>>({});
+  const [remoteRequirements, setRemoteRequirements] = useState<Requirement[]>([]);
+  const [remoteUpdates, setRemoteUpdates] = useState<NgoUpdate[]>([]);
+
+  const isFirebaseAdmin = Boolean(
+    firebaseUser &&
+      firebaseUser.emailVerified &&
+      firebaseUser.email?.toLowerCase() === ADMIN_EMAIL
+  );
+
+  // Persist local state to localStorage
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.NGOS, JSON.stringify(ngos));
+      localStorage.setItem(STORAGE_KEYS.NGOS, JSON.stringify(localNgos));
     } catch {}
-  }, [ngos]);
+  }, [localNgos]);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.REQS, JSON.stringify(requirements));
+      localStorage.setItem(STORAGE_KEYS.REQS, JSON.stringify(localRequirements));
     } catch {}
-  }, [requirements]);
+  }, [localRequirements]);
 
   useEffect(() => {
     try {
@@ -192,9 +261,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.UPDATES, JSON.stringify(updates));
+      localStorage.setItem(STORAGE_KEYS.UPDATES, JSON.stringify(localUpdates));
     } catch {}
-  }, [updates]);
+  }, [localUpdates]);
 
   useEffect(() => {
     try {
@@ -220,6 +289,40 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } catch {}
   }, [registeredDonors]);
 
+  // Unified NGOs list merging local, public verified, owner-scoped, and admin-scoped Firestore docs
+  const ngos = useMemo(() => {
+    const map = new Map<string, NgoProfile>();
+    localNgos.forEach((n) => map.set(n.id, n));
+    remoteVerifiedNgos.forEach((n) => map.set(n.id, { ...map.get(n.id), ...n }));
+    remoteOwnedNgos.forEach((n) => map.set(n.id, { ...map.get(n.id), ...n }));
+    remoteAdminNgos.forEach((n) => map.set(n.id, { ...map.get(n.id), ...n }));
+
+    return Array.from(map.values()).map((ngo) => {
+      const cred = remoteCredentials[ngo.id];
+      if (!cred) return ngo;
+      return {
+        ...ngo,
+        ngoUsername: cred.ngoUsername || ngo.ngoUsername,
+        ngoPassword: cred.ngoPassword || ngo.ngoPassword,
+        approvedAt: cred.approvedAt || ngo.approvedAt,
+      };
+    });
+  }, [localNgos, remoteVerifiedNgos, remoteOwnedNgos, remoteAdminNgos, remoteCredentials]);
+
+  const requirements = useMemo(() => {
+    const map = new Map<string, Requirement>();
+    localRequirements.forEach((r) => map.set(r.id, r));
+    remoteRequirements.forEach((r) => map.set(r.id, { ...map.get(r.id), ...r }));
+    return Array.from(map.values());
+  }, [localRequirements, remoteRequirements]);
+
+  const updates = useMemo(() => {
+    const map = new Map<string, NgoUpdate>();
+    localUpdates.forEach((u) => map.set(u.id, u));
+    remoteUpdates.forEach((u) => map.set(u.id, { ...map.get(u.id), ...u }));
+    return Array.from(map.values());
+  }, [localUpdates, remoteUpdates]);
+
   // Strict public visibility: Only Admin-verified NGOs and their requirements are visible to donors/public
   const verifiedNgos = useMemo(
     () => ngos.filter((n) => n.verificationStatus === 'verified'),
@@ -241,6 +344,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (fbUser) {
+        const isAdminEmail =
+          fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_EMAIL;
         try {
           const userDocRef = doc(db, 'users', fbUser.uid);
           const snap = await getDoc(userDocRef);
@@ -250,79 +355,214 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               uid: fbUser.uid,
               name: data.name || fbUser.displayName || 'Bengaluru Citizen',
               email: data.email || fbUser.email || '',
-              phone: data.phone || '+91 98450 00000',
-              role: fbUser.email === 'likith.gopal2023@gmail.com' ? 'admin' : (data.role as UserRole) || 'donor',
+              phone: data.phone || fbUser.phoneNumber || '+91 98450 00000',
+              role: isAdminEmail ? 'admin' : ((data.role as UserRole) || 'donor'),
               locality: data.locality || 'HSR Layout',
               preferredCategories: Array.isArray(data.preferredCategories)
                 ? data.preferredCategories
                 : ['Education', 'Food'],
-              createdAt: new Date().toISOString(),
+              createdAt: toIsoString(data.createdAt),
             };
             setCurrentUser(profile);
             setSelectedLocality(profile.locality);
+          } else {
+            const fallbackProfile: UserProfile = {
+              uid: fbUser.uid,
+              name: fbUser.displayName || (isAdminEmail ? 'Seva Connect Verification Admin' : 'Bengaluru Citizen'),
+              email: fbUser.email || '',
+              phone: fbUser.phoneNumber || '+91 98450 00000',
+              role: isAdminEmail ? 'admin' : 'donor',
+              locality: 'HSR Layout',
+              preferredCategories: ['Education', 'Food'],
+              createdAt: new Date().toISOString(),
+            };
+            setCurrentUser(fallbackProfile);
           }
         } catch (err) {
           console.warn('Could not load user doc from Firestore:', err);
+          setCurrentUser({
+            uid: fbUser.uid,
+            name: fbUser.displayName || (isAdminEmail ? 'Seva Connect Verification Admin' : 'Bengaluru Citizen'),
+            email: fbUser.email || '',
+            phone: fbUser.phoneNumber || '+91 98450 00000',
+            role: isAdminEmail ? 'admin' : 'donor',
+            locality: 'HSR Layout',
+            preferredCategories: ['Education', 'Food'],
+            createdAt: new Date().toISOString(),
+          });
         }
+      } else {
+        setRemoteOwnedNgos([]);
+        setRemoteAdminNgos([]);
+        setRemoteCredentials({});
       }
       setAuthReady(true);
     });
     return () => unsubscribe();
   }, []);
 
-  // Listen to verified NGOs and active requirements from Firestore
+  // Public real-time listeners: verified NGOs, active/fulfilled requirements, and field updates
   useEffect(() => {
     if (!authReady) return;
 
-    const ngosQuery = query(collection(db, 'ngos'), where('verificationStatus', '==', 'verified'));
+    const ngosQuery = query(
+      collection(db, 'ngos'),
+      where('verificationStatus', '==', 'verified'),
+      limit(100)
+    );
     const unsubNgos = onSnapshot(
       ngosQuery,
       (snap) => {
-        const remoteNgos: NgoProfile[] = [];
+        const list: NgoProfile[] = [];
         snap.forEach((docSnap) => {
-          const d = docSnap.data() as NgoProfile;
-          if (d && d.id) remoteNgos.push(d);
+          const d = docSnap.data();
+          if (d && d.id) list.push(normalizeNgoDoc(d));
         });
-        if (remoteNgos.length > 0) {
-          setNgos((prev) => {
-            const map = new Map(prev.map((item) => [item.id, item]));
-            remoteNgos.forEach((item) => map.set(item.id, item));
-            return Array.from(map.values());
-          });
-        }
+        setRemoteVerifiedNgos(list);
       },
       (err) => {
-        console.warn('Firestore ngos listener warning:', err);
+        console.warn('Firestore verified ngos listener warning:', err);
       }
     );
 
-    const reqQuery = query(collection(db, 'requirements'), where('status', 'in', ['active', 'fulfilled']));
+    const reqQuery = query(
+      collection(db, 'requirements'),
+      where('status', 'in', ['active', 'fulfilled']),
+      limit(200)
+    );
     const unsubReqs = onSnapshot(
       reqQuery,
       (snap) => {
-        const remoteReqs: Requirement[] = [];
+        const list: Requirement[] = [];
         snap.forEach((docSnap) => {
-          const d = docSnap.data() as Requirement;
-          if (d && d.id) remoteReqs.push(d);
+          const d = docSnap.data();
+          if (d && d.id) list.push(normalizeRequirementDoc(d));
         });
-        if (remoteReqs.length > 0) {
-          setRequirements((prev) => {
-            const map = new Map(prev.map((item) => [item.id, item]));
-            remoteReqs.forEach((item) => map.set(item.id, item));
-            return Array.from(map.values());
-          });
-        }
+        setRemoteRequirements(list);
       },
       (err) => {
         console.warn('Firestore requirements listener warning:', err);
       }
     );
 
+    const updQuery = query(collection(db, 'updates'), limit(50));
+    const unsubUpdates = onSnapshot(
+      updQuery,
+      (snap) => {
+        const list: NgoUpdate[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d && d.id) list.push(normalizeUpdateDoc(d));
+        });
+        setRemoteUpdates(list);
+      },
+      (err) => {
+        console.warn('Firestore updates listener warning:', err);
+      }
+    );
+
     return () => {
       unsubNgos();
       unsubReqs();
+      unsubUpdates();
     };
   }, [authReady]);
+
+  // Authenticated role-scoped listeners: Admin sees ALL NGOs + credentials; owners see THEIR NGOs + credentials
+  const fbUid = firebaseUser?.uid || '';
+  const fbEmailVerified = Boolean(firebaseUser?.emailVerified);
+  useEffect(() => {
+    if (!authReady || !fbUid || !fbEmailVerified) {
+      setRemoteOwnedNgos([]);
+      setRemoteAdminNgos([]);
+      setRemoteCredentials({});
+      return;
+    }
+
+    if (isFirebaseAdmin) {
+      const allNgosQuery = query(collection(db, 'ngos'), limit(200));
+      const unsubAllNgos = onSnapshot(
+        allNgosQuery,
+        (snap) => {
+          const list: NgoProfile[] = [];
+          snap.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (d && d.id) list.push(normalizeNgoDoc(d));
+          });
+          setRemoteAdminNgos(list);
+        },
+        (err) => {
+          console.warn('Firestore admin ngos listener warning:', err);
+        }
+      );
+
+      const allCredsQuery = query(collection(db, 'ngoCredentials'), limit(200));
+      const unsubAllCreds = onSnapshot(
+        allCredsQuery,
+        (snap) => {
+          const creds: Record<string, RemoteNgoCredential> = {};
+          snap.forEach((docSnap) => {
+            const d = docSnap.data() as RemoteNgoCredential;
+            if (d && d.ngoId) creds[d.ngoId] = d;
+          });
+          setRemoteCredentials(creds);
+        },
+        (err) => {
+          console.warn('Firestore admin ngoCredentials listener warning:', err);
+        }
+      );
+
+      return () => {
+        unsubAllNgos();
+        unsubAllCreds();
+      };
+    }
+
+    const ownedNgosQuery = query(
+      collection(db, 'ngos'),
+      where('ownerId', '==', fbUid),
+      limit(50)
+    );
+    const unsubOwned = onSnapshot(
+      ownedNgosQuery,
+      (snap) => {
+        const list: NgoProfile[] = [];
+        snap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d && d.id) list.push(normalizeNgoDoc(d));
+        });
+        setRemoteOwnedNgos(list);
+      },
+      (err) => {
+        console.warn('Firestore owned ngos listener warning:', err);
+      }
+    );
+
+    const ownedCredsQuery = query(
+      collection(db, 'ngoCredentials'),
+      where('ownerId', '==', fbUid),
+      limit(50)
+    );
+    const unsubOwnedCreds = onSnapshot(
+      ownedCredsQuery,
+      (snap) => {
+        const creds: Record<string, RemoteNgoCredential> = {};
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() as RemoteNgoCredential;
+          if (d && d.ngoId) creds[d.ngoId] = d;
+        });
+        setRemoteCredentials(creds);
+      },
+      (err) => {
+        console.warn('Firestore owned ngoCredentials listener warning:', err);
+      }
+    );
+
+    return () => {
+      unsubOwned();
+      unsubOwnedCreds();
+    };
+  }, [authReady, fbUid, fbEmailVerified, isFirebaseAdmin]);
 
   const clearLastIssuedCredentials = () => {
     setLastIssuedCredentials(null);
@@ -342,7 +582,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!existing) {
       return {
         success: false,
-        error: 'No donor account found with this email. Please register a Donor account first.',
+        error: 'No donor account found with this email. Please register a Donor account first or continue with Google Sign-In.',
       };
     }
     if (existing.password && existing.password !== cleanPass) {
@@ -392,7 +632,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return {
         success: false,
         error:
-          'Invalid NGO Username or Password. Please ensure your NGO has been registered and approved by the Admin.',
+          'Invalid NGO Username or Password. If you registered your NGO with Google, please click "Continue with Google Sign-In" below to access your NGO.',
       };
     }
 
@@ -436,7 +676,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const validAdminIds = [
       'admin',
       'admin@sevaconnect.org',
-      'likith.gopal2023@gmail.com',
+      ADMIN_EMAIL,
     ];
     if (!validAdminIds.includes(cleanId) || cleanPass !== 'Admin@123') {
       return {
@@ -450,37 +690,50 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const loginWithGoogle = async (
-    intendedRole: 'donor' | 'ngo' = 'donor',
+    intendedRole: 'donor' | 'ngo' | 'admin' = 'donor',
     locality: string = selectedLocality,
     categories: string[] = ['Education', 'Food', 'Healthcare']
-  ) => {
+  ): Promise<UserProfile> => {
     const result = await signInWithPopup(auth, googleProvider);
     const fbUser = result.user;
+    const isAdminEmail =
+      fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_EMAIL;
+    const storedRole: 'donor' | 'ngo' = intendedRole === 'ngo' ? 'ngo' : 'donor';
+
     const userDocRef = doc(db, 'users', fbUser.uid);
-    let existingRole: UserRole = intendedRole;
+    let existingRole: UserRole = storedRole;
     try {
       const snap = await getDoc(userDocRef);
       if (!snap.exists()) {
         const sanitizedPayload = {
           uid: fbUser.uid,
-          name: (fbUser.displayName || 'Bengaluru Donor').slice(0, 100),
+          name: (fbUser.displayName || 'Bengaluru Citizen').slice(0, 100),
           email: (fbUser.email || 'user@sevaconnect.org').slice(0, 150),
           phone: (fbUser.phoneNumber || '+91 98450 12345').slice(0, 20),
-          role: intendedRole,
-          locality: locality.slice(0, 80),
-          preferredCategories: categories.slice(0, 10).map((c) => c.slice(0, 40)),
+          role: storedRole,
+          locality: (locality || 'HSR Layout').slice(0, 80),
+          preferredCategories: (categories.length > 0 ? categories : ['Education', 'Food'])
+            .slice(0, 10)
+            .map((c) => c.slice(0, 40)),
           createdAt: serverTimestamp(),
         };
         await setDoc(userDocRef, sanitizedPayload);
       } else {
-        existingRole = (snap.data().role as UserRole) || intendedRole;
+        const existingData = snap.data();
+        existingRole = (existingData.role as UserRole) || storedRole;
+        if (intendedRole === 'ngo' && existingRole !== 'ngo' && !isAdminEmail) {
+          existingRole = 'ngo';
+        }
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${fbUser.uid}`);
     }
 
-    const finalRole: UserRole =
-      fbUser.email === 'likith.gopal2023@gmail.com' ? 'admin' : existingRole;
+    const finalRole: UserRole = isAdminEmail
+      ? 'admin'
+      : intendedRole === 'ngo'
+      ? 'ngo'
+      : existingRole;
 
     const newProfile: UserProfile = {
       uid: fbUser.uid,
@@ -494,6 +747,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     setCurrentUser(newProfile);
     setSelectedLocality(locality);
+    return newProfile;
   };
 
   const registerDonorAccount = (data: {
@@ -528,6 +782,9 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       await firebaseSignOut(auth);
     }
     setCurrentUser(null);
+    setRemoteOwnedNgos([]);
+    setRemoteAdminNgos([]);
+    setRemoteCredentials({});
   };
 
   const toggleFavoriteNgo = (ngoId: string) => {
@@ -547,8 +804,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }): Donation => {
     const codeNumber = Math.floor(100000 + Math.random() * 900000);
     const donationId = `don_${Date.now()}`;
-    const donorUid = currentUser?.uid || `donor_${Date.now()}`;
-    const donorName = currentUser?.name || 'Bengaluru Citizen Donor';
+    const donorUid = firebaseUser?.uid || currentUser?.uid || `donor_${Date.now()}`;
+    const donorName = currentUser?.name || firebaseUser?.displayName || 'Bengaluru Citizen Donor';
 
     const newDonation: Donation = {
       id: donationId,
@@ -575,8 +832,34 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     setDonations((prev) => [newDonation, ...prev]);
 
-    setRequirements((prev) =>
-      prev.map((req) => {
+    if (firebaseUser && firebaseUser.emailVerified) {
+      setDoc(doc(db, 'donations', donationId), {
+        id: donationId,
+        donationCode: newDonation.donationCode,
+        donorId: firebaseUser.uid,
+        donorName: newDonation.donorName,
+        ngoId: newDonation.ngoId,
+        ngoOwnerId: newDonation.ngoOwnerId,
+        ngoName: newDonation.ngoName,
+        locality: newDonation.locality,
+        requirementId: newDonation.requirementId,
+        requirementTitle: newDonation.requirementTitle,
+        category: newDonation.category,
+        quantity: newDonation.quantity,
+        unit: newDonation.unit,
+        donationType: newDonation.donationType,
+        logisticsType: newDonation.logisticsType,
+        scheduledDate: newDonation.scheduledDate,
+        message: newDonation.message,
+        status: 'Request Submitted',
+        createdAt: serverTimestamp(),
+      }).catch((err) => console.warn('Could not sync donation to Firestore:', err));
+    }
+
+    setLocalRequirements((prev) => {
+      const exists = prev.some((r) => r.id === payload.requirement.id);
+      const base = exists ? prev : [payload.requirement, ...prev];
+      return base.map((req) => {
         if (req.id !== payload.requirement.id) return req;
         const updatedReceived = Math.min(req.quantityNeeded, req.quantityReceived + payload.quantity);
         const isNowFulfilled = updatedReceived >= req.quantityNeeded;
@@ -585,8 +868,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           quantityReceived: updatedReceived,
           status: isNowFulfilled ? 'fulfilled' : req.status,
         };
-      })
-    );
+      });
+    });
 
     const donorNotif: NotificationItem = {
       id: `notif_${Date.now()}_d`,
@@ -630,20 +913,88 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const registerNewNgo = (
+  const registerNewNgo = async (
     ngoData: Omit<NgoProfile, 'id' | 'ownerId' | 'verificationStatus' | 'createdAt'>
-  ): NgoProfile => {
+  ): Promise<NgoProfile> => {
     const newId = `ngo_${Date.now()}`;
     const ownerUid = firebaseUser?.uid || `ngo_owner_${Date.now()}`;
+    const secondaryCategories = Array.from(
+      new Set((ngoData.secondaryCategories || []).filter((c) => c && c !== ngoData.category))
+    )
+      .slice(0, 12)
+      .map((c) => c.slice(0, 60));
+
     const createdNgo: NgoProfile = {
       ...ngoData,
+      secondaryCategories,
       id: newId,
       ownerId: ownerUid,
       verificationStatus: 'pending',
       createdAt: new Date().toISOString(),
     };
 
-    setNgos((prev) => [createdNgo, ...prev]);
+    // Always persist to shared Firestore database when authenticated via Google
+    if (firebaseUser && firebaseUser.emailVerified) {
+      const docRef = doc(db, 'ngos', newId);
+      const areasServed = (
+        createdNgo.areasServed && createdNgo.areasServed.length > 0
+          ? createdNgo.areasServed
+          : [createdNgo.locality || 'HSR Layout']
+      )
+        .slice(0, 10)
+        .map((a) => a.slice(0, 80));
+
+      const firestorePayload = {
+        id: newId,
+        ownerId: firebaseUser.uid,
+        name: (createdNgo.name.trim() || 'Bengaluru NGO').slice(0, 140),
+        description: (
+          createdNgo.description.trim() ||
+          createdNgo.mission.trim() ||
+          'Registered NGO serving Bengaluru communities.'
+        ).slice(0, 1000),
+        mission: (
+          createdNgo.mission.trim() ||
+          createdNgo.description.trim() ||
+          'Local community impact'
+        ).slice(0, 600),
+        vision: (createdNgo.vision.trim() || 'Local community impact').slice(0, 600),
+        category: (createdNgo.category.trim() || 'Education').slice(0, 60),
+        secondaryCategories,
+        foundedYear: Math.min(2030, Math.max(1900, Math.round(Number(createdNgo.foundedYear) || 2020))),
+        registrationNumber: (createdNgo.registrationNumber.trim() || 'REG-BLR').slice(0, 80),
+        govRegistrationId: (createdNgo.govRegistrationId || '').slice(0, 80),
+        panNumber: (createdNgo.panNumber || '').slice(0, 30),
+        verificationStatus: 'pending',
+        zone: (createdNgo.zone || 'South').slice(0, 60),
+        locality: (createdNgo.locality.trim() || 'HSR Layout').slice(0, 80),
+        address: (createdNgo.address.trim() || createdNgo.locality.trim() || 'Bengaluru').slice(0, 300),
+        pincode: (createdNgo.pincode.trim() || '560001').slice(0, 12),
+        landmark: (createdNgo.landmark || '').slice(0, 120),
+        latitude: Number.isFinite(Number(createdNgo.latitude)) ? Number(createdNgo.latitude) : 12.9352,
+        longitude: Number.isFinite(Number(createdNgo.longitude)) ? Number(createdNgo.longitude) : 77.6245,
+        contactEmail: (createdNgo.contactEmail.trim() || 'contact@sevaconnect.org').slice(0, 150),
+        contactPhone: (createdNgo.contactPhone.trim() || '+91 98450 00000').slice(0, 25),
+        website: (createdNgo.website || '').slice(0, 200),
+        areasServed,
+        beneficiariesCount: Math.max(0, Math.min(10000000, Math.round(Number(createdNgo.beneficiariesCount) || 100))),
+        currentActivities: (createdNgo.currentActivities || '').slice(0, 600),
+        workingHours: (createdNgo.workingHours || 'Mon-Sat 9AM-6PM').slice(0, 100),
+        authorizedPersonName: (createdNgo.authorizedPersonName || 'Coordinator').slice(0, 100),
+        authorizedPersonContact: (createdNgo.authorizedPersonContact || '').slice(0, 25),
+        logoUrl: (createdNgo.logoUrl || BENGALURU_IMAGES.hero).slice(0, 300),
+        coverImageUrl: (createdNgo.coverImageUrl || createdNgo.logoUrl || BENGALURU_IMAGES.hero).slice(0, 300),
+        createdAt: serverTimestamp(),
+      };
+
+      try {
+        await setDoc(docRef, firestorePayload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `ngos/${newId}`);
+      }
+    }
+
+    setLocalNgos((prev) => [createdNgo, ...prev]);
 
     const adminNotif: NotificationItem = {
       id: `notif_${Date.now()}_adm`,
@@ -656,79 +1007,97 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     setNotifications((prev) => [adminNotif, ...prev]);
 
-    if (firebaseUser && firebaseUser.emailVerified) {
-      const docRef = doc(db, 'ngos', newId);
-      setDoc(docRef, {
-        id: newId,
-        ownerId: firebaseUser.uid,
-        name: (createdNgo.name.trim() || 'Bengaluru NGO').slice(0, 140),
-        description: (createdNgo.description.trim() || createdNgo.mission.trim() || 'Registered NGO serving Bengaluru communities.').slice(0, 1000),
-        mission: (createdNgo.mission.trim() || createdNgo.description.trim() || 'Local community impact').slice(0, 600),
-        vision: (createdNgo.vision.trim() || 'Local community impact').slice(0, 600),
-        category: (createdNgo.category.trim() || 'Education').slice(0, 60),
-        foundedYear: Math.min(2030, Math.max(1900, Math.round(createdNgo.foundedYear || 2020))),
-        registrationNumber: (createdNgo.registrationNumber.trim() || 'REG-BLR').slice(0, 80),
-        verificationStatus: 'pending',
-        zone: (createdNgo.zone || 'South').slice(0, 60),
-        locality: (createdNgo.locality.trim() || 'HSR Layout').slice(0, 80),
-        address: (createdNgo.address.trim() || createdNgo.locality.trim() || 'Bengaluru').slice(0, 300),
-        pincode: (createdNgo.pincode.trim() || '560001').slice(0, 12),
-        landmark: (createdNgo.landmark || '').slice(0, 120),
-        latitude: Number(createdNgo.latitude) || 12.9352,
-        longitude: Number(createdNgo.longitude) || 77.6245,
-        contactEmail: (createdNgo.contactEmail.trim() || 'contact@sevaconnect.org').slice(0, 150),
-        contactPhone: (createdNgo.contactPhone.trim() || '+91 98450 00000').slice(0, 25),
-        website: (createdNgo.website || '').slice(0, 200),
-        areasServed: (createdNgo.areasServed && createdNgo.areasServed.length > 0 ? createdNgo.areasServed : [createdNgo.locality || 'HSR Layout']).slice(0, 10),
-        beneficiariesCount: Math.max(0, Math.round(createdNgo.beneficiariesCount || 100)),
-        workingHours: (createdNgo.workingHours || 'Mon-Sat 9AM-6PM').slice(0, 100),
-        authorizedPersonName: (createdNgo.authorizedPersonName || 'Coordinator').slice(0, 100),
-        logoUrl: (createdNgo.logoUrl || BENGALURU_IMAGES.hero).slice(0, 300),
-        createdAt: serverTimestamp(),
-      }).catch((err) => handleFirestoreError(err, OperationType.CREATE, `ngos/${newId}`));
-    }
-
     return createdNgo;
   };
 
-  const updateNgoCategories = (ngoId: string, secondaryCategories: string[]) => {
-    setNgos((prev) =>
-      prev.map((ngo) => {
-        if (ngo.id !== ngoId) return ngo;
-        const cleanSecondary = Array.from(
-          new Set(secondaryCategories.filter((c) => c && c !== ngo.category))
-        );
-        return {
-          ...ngo,
+  const updateNgoCategories = async (ngoId: string, secondaryCategories: string[]) => {
+    const targetNgo = ngos.find((n) => n.id === ngoId);
+    if (!targetNgo) return;
+    const cleanSecondary = Array.from(
+      new Set(secondaryCategories.filter((c) => c && c !== targetNgo.category))
+    )
+      .slice(0, 12)
+      .map((c) => c.slice(0, 60));
+
+    setLocalNgos((prev) => {
+      const exists = prev.some((n) => n.id === ngoId);
+      const base = exists ? prev : [targetNgo, ...prev];
+      return base.map((ngo) =>
+        ngo.id === ngoId ? { ...ngo, secondaryCategories: cleanSecondary } : ngo
+      );
+    });
+
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      (isFirebaseAdmin || targetNgo.ownerId === firebaseUser.uid)
+    ) {
+      try {
+        await updateDoc(doc(db, 'ngos', ngoId), {
           secondaryCategories: cleanSecondary,
-        };
-      })
-    );
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `ngos/${ngoId}`);
+      }
+    }
   };
 
   const addRequirement = (
     reqData: Omit<Requirement, 'id' | 'ownerId' | 'status' | 'createdAt'>
   ): Requirement => {
     const newId = `req_${Date.now()}`;
-    const ownerUid = currentUser?.uid || `ngo_owner_${Date.now()}`;
     const parentNgo = ngos.find((n) => n.id === reqData.ngoId);
+    const ownerUid = firebaseUser?.uid || parentNgo?.ownerId || currentUser?.uid || `ngo_owner_${Date.now()}`;
     const resolvedCategory = reqData.category || parentNgo?.category || 'Education';
+    const nextStatus: 'active' | 'fulfilled' =
+      reqData.quantityReceived >= reqData.quantityNeeded ? 'fulfilled' : 'active';
+
     const createdReq: Requirement = {
       ...reqData,
       category: resolvedCategory,
       id: newId,
       ownerId: ownerUid,
-      status: reqData.quantityReceived >= reqData.quantityNeeded ? 'fulfilled' : 'active',
+      status: nextStatus,
       createdAt: new Date().toISOString(),
     };
 
-    setRequirements((prev) => [createdReq, ...prev]);
+    setLocalRequirements((prev) => [createdReq, ...prev]);
+
+    // Persist requirement to Firestore when signed in via Google as the NGO owner
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      parentNgo &&
+      parentNgo.ownerId === firebaseUser.uid
+    ) {
+      setDoc(doc(db, 'requirements', newId), {
+        id: newId,
+        ngoId: createdReq.ngoId,
+        ownerId: firebaseUser.uid,
+        ngoName: (createdReq.ngoName || parentNgo.name).slice(0, 140),
+        locality: (createdReq.locality || parentNgo.locality).slice(0, 80),
+        title: (createdReq.title.trim() || 'Community Requirement').slice(0, 140),
+        category: resolvedCategory.slice(0, 60),
+        description: (createdReq.description.trim() || createdReq.title.trim() || 'Support needed').slice(0, 800),
+        quantityNeeded: Math.max(1, Math.round(Number(createdReq.quantityNeeded) || 1)),
+        quantityReceived: Math.max(0, Math.round(Number(createdReq.quantityReceived) || 0)),
+        unit: (createdReq.unit.trim() || 'units').slice(0, 30),
+        deadline: (createdReq.deadline.trim() || '20 Dec 2026').slice(0, 40),
+        estimatedValue: Math.max(0, Math.round(Number(createdReq.estimatedValue) || 0)),
+        preferredDonationType: createdReq.preferredDonationType || 'Physical',
+        status: nextStatus,
+        photoUrl: (createdReq.photoUrl || BENGALURU_IMAGES.education).slice(0, 300),
+        instructions: (createdReq.instructions || '').slice(0, 400),
+        createdAt: serverTimestamp(),
+      }).catch((err) => handleFirestoreError(err, OperationType.CREATE, `requirements/${newId}`));
+    }
 
     // Ensure the requirement's category is also recorded in the NGO's selected categories if not already present
     if (parentNgo) {
       const existingCats = [parentNgo.category, ...(parentNgo.secondaryCategories || [])];
       if (!existingCats.some((c) => c.toLowerCase() === resolvedCategory.toLowerCase())) {
-        updateNgoCategories(parentNgo.id, [...(parentNgo.secondaryCategories || []), resolvedCategory]);
+        void updateNgoCategories(parentNgo.id, [...(parentNgo.secondaryCategories || []), resolvedCategory]);
       }
     }
 
@@ -753,18 +1122,32 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     quantityReceived: number,
     status?: 'active' | 'fulfilled'
   ) => {
-    setRequirements((prev) =>
-      prev.map((r) => {
-        if (r.id !== reqId) return r;
-        const clampedReceived = Math.max(0, Math.min(r.quantityNeeded, quantityReceived));
-        const nextStatus = status || (clampedReceived >= r.quantityNeeded ? 'fulfilled' : 'active');
-        return {
-          ...r,
-          quantityReceived: clampedReceived,
-          status: nextStatus,
-        };
-      })
-    );
+    const target = requirements.find((r) => r.id === reqId);
+    if (!target) return;
+    const clampedReceived = Math.max(0, Math.min(target.quantityNeeded, Math.round(quantityReceived)));
+    const nextStatus = status || (clampedReceived >= target.quantityNeeded ? 'fulfilled' : 'active');
+
+    setLocalRequirements((prev) => {
+      const exists = prev.some((r) => r.id === reqId);
+      const base = exists ? prev : [target, ...prev];
+      return base.map((r) =>
+        r.id === reqId
+          ? { ...r, quantityReceived: clampedReceived, status: nextStatus }
+          : r
+      );
+    });
+
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      (isFirebaseAdmin || target.ownerId === firebaseUser.uid)
+    ) {
+      updateDoc(doc(db, 'requirements', reqId), {
+        quantityReceived: clampedReceived,
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => console.warn('Could not update requirement progress in Firestore:', err));
+    }
   };
 
   const postNgoUpdate = (updData: {
@@ -775,15 +1158,18 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     description: string;
     imageUrl?: string;
   }) => {
+    const newId = `upd_${Date.now()}`;
+    const parentNgo = ngos.find((n) => n.id === updData.ngoId);
+    const ownerUid = firebaseUser?.uid || parentNgo?.ownerId || currentUser?.uid || `ngo_owner_${Date.now()}`;
     const newUpdate: NgoUpdate = {
-      id: `upd_${Date.now()}`,
+      id: newId,
       ngoId: updData.ngoId,
-      ownerId: currentUser?.uid || `ngo_owner_${Date.now()}`,
-      ngoName: updData.ngoName,
-      locality: updData.locality,
+      ownerId: ownerUid,
+      ngoName: updData.ngoName.slice(0, 140),
+      locality: updData.locality.slice(0, 80),
       title: updData.title.slice(0, 140),
       description: updData.description.slice(0, 800),
-      imageUrl: updData.imageUrl || BENGALURU_IMAGES.education,
+      imageUrl: (updData.imageUrl || BENGALURU_IMAGES.education).slice(0, 300),
       dateLabel: new Date().toLocaleDateString('en-IN', {
         day: 'numeric',
         month: 'short',
@@ -791,14 +1177,34 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }),
       createdAt: new Date().toISOString(),
     };
-    setUpdates((prev) => [newUpdate, ...prev]);
+    setLocalUpdates((prev) => [newUpdate, ...prev]);
+
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      parentNgo &&
+      parentNgo.ownerId === firebaseUser.uid
+    ) {
+      setDoc(doc(db, 'updates', newId), {
+        id: newId,
+        ngoId: newUpdate.ngoId,
+        ownerId: firebaseUser.uid,
+        ngoName: newUpdate.ngoName,
+        locality: newUpdate.locality,
+        title: newUpdate.title,
+        description: newUpdate.description,
+        imageUrl: newUpdate.imageUrl,
+        dateLabel: newUpdate.dateLabel,
+        createdAt: serverTimestamp(),
+      }).catch((err) => console.warn('Could not save NGO update to Firestore:', err));
+    }
   };
 
-  // Admin Approval generates unique username & password for the NGO
-  const verifyNgoAsAdmin = (
+  // Admin Approval updates Firestore & generates isolated unique username & password for the NGO
+  const verifyNgoAsAdmin = async (
     ngoId: string,
     status: VerificationStatus
-  ): IssuedNgoCredentials | null => {
+  ): Promise<IssuedNgoCredentials | null> => {
     const targetNgo = ngos.find((n) => n.id === ngoId);
     if (!targetNgo) return null;
 
@@ -828,8 +1234,32 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         approvedAt,
       };
 
-      setNgos((prev) =>
-        prev.map((ngo) =>
+      if (isFirebaseAdmin) {
+        try {
+          await updateDoc(doc(db, 'ngos', ngoId), {
+            verificationStatus: 'verified',
+            ngoUsername,
+            approvedAt,
+            updatedAt: serverTimestamp(),
+          });
+          await setDoc(doc(db, 'ngoCredentials', ngoId), {
+            id: ngoId,
+            ngoId,
+            ownerId: targetNgo.ownerId,
+            ngoUsername,
+            ngoPassword,
+            approvedAt,
+            createdAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `ngos/${ngoId}`);
+        }
+      }
+
+      setLocalNgos((prev) => {
+        const exists = prev.some((n) => n.id === ngoId);
+        const base = exists ? prev : [targetNgo, ...prev];
+        return base.map((ngo) =>
           ngo.id === ngoId
             ? {
                 ...ngo,
@@ -839,8 +1269,8 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 approvedAt,
               }
             : ngo
-        )
-      );
+        );
+      });
 
       setLastIssuedCredentials(issued);
 
@@ -857,17 +1287,35 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       return issued;
     } else {
-      setNgos((prev) =>
-        prev.map((ngo) =>
+      if (isFirebaseAdmin) {
+        try {
+          await updateDoc(doc(db, 'ngos', ngoId), {
+            verificationStatus: status,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `ngos/${ngoId}`);
+        }
+      }
+
+      setLocalNgos((prev) => {
+        const exists = prev.some((n) => n.id === ngoId);
+        const base = exists ? prev : [targetNgo, ...prev];
+        return base.map((ngo) =>
           ngo.id === ngoId ? { ...ngo, verificationStatus: status } : ngo
-        )
-      );
+        );
+      });
       return null;
     }
   };
 
   const deleteRequirementAsAdmin = (reqId: string) => {
-    setRequirements((prev) => prev.filter((r) => r.id !== reqId));
+    setLocalRequirements((prev) => prev.filter((r) => r.id !== reqId));
+    if (isFirebaseAdmin) {
+      deleteDoc(doc(db, 'requirements', reqId)).catch((err) =>
+        console.warn('Could not delete requirement from Firestore:', err)
+      );
+    }
   };
 
   const contributeToCampaign = (campaignId: string, amount: number) => {
@@ -924,13 +1372,20 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (found) return found;
     }
     const owned = ngos.find((n) => n.ownerId === currentUser.uid);
-    return owned || null;
-  }, [currentUser, ngos]);
+    if (owned) return owned;
+    if (firebaseUser) {
+      const fbOwned = ngos.find((n) => n.ownerId === firebaseUser.uid);
+      if (fbOwned) return fbOwned;
+    }
+    return null;
+  }, [currentUser, firebaseUser, ngos]);
 
   return (
     <PlatformContext.Provider
       value={{
         currentUser,
+        firebaseUser,
+        isFirebaseAdmin,
         authReady,
         selectedLocality,
         setSelectedLocality,

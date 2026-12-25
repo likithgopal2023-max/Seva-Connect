@@ -316,8 +316,20 @@ const SevaConnectShell: React.FC = () => {
             </select>
           </div>
 
-          {/* 3 Role Login Portals & Notifications (#25 & #38) */}
-          <div className="flex items-center gap-2">
+          {/* 3 Role Login Portals, Register NGO & Notifications (#25 & #38) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActivePage('register-ngo')}
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap border ${
+                activePage === 'register-ngo'
+                  ? 'bg-emerald-700 text-white border-emerald-600'
+                  : 'bg-emerald-950/60 text-emerald-300 border-emerald-700/70 hover:text-white hover:bg-emerald-800'
+              }`}
+            >
+              + Register NGO
+            </button>
+            <span className="text-slate-600 hidden sm:inline">|</span>
             <span className="text-slate-400 hidden lg:inline">3 Role Logins:</span>
             {(['donor', 'ngo', 'admin'] as const).map((r) => (
               <button

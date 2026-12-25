@@ -694,7 +694,39 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     locality: string = selectedLocality,
     categories: string[] = ['Education', 'Food', 'Healthcare']
   ): Promise<UserProfile> => {
-    const result = await signInWithPopup(auth, googleProvider);
+    let result;
+    try {
+      result = await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      if (code === 'auth/unauthorized-domain') {
+        throw new Error(
+          `This published domain (${host}) is not authorized for Google Sign-In yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      }
+      if (code === 'auth/popup-blocked') {
+        throw new Error(
+          'Your browser blocked the Google Sign-In popup. Please allow popups for this website in your browser address bar and try again.'
+        );
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('Google Sign-In popup was closed before finishing. Please try again.');
+      }
+      if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Google Sign-In is not enabled for this Firebase project. Enable Google under Firebase Console → Authentication → Sign-in method.'
+        );
+      }
+      if (code === 'auth/network-request-failed') {
+        throw new Error('Network error during Google Sign-In. Please check your connection and try again.');
+      }
+      throw err instanceof Error ? err : new Error('Google Sign-In failed. Please try again.');
+    }
+
     const fbUser = result.user;
     const isAdminEmail =
       fbUser.emailVerified && fbUser.email?.toLowerCase() === ADMIN_EMAIL;
@@ -705,13 +737,16 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const snap = await getDoc(userDocRef);
       if (!snap.exists()) {
+        const cleanLocality = (locality || 'HSR Layout').trim().slice(0, 80) || 'HSR Layout';
+        const cleanEmail = (fbUser.email || 'user@sevaconnect.org').trim().slice(0, 150);
+        const cleanPhone = (fbUser.phoneNumber || '+91 98450 12345').trim().slice(0, 20);
         const sanitizedPayload = {
           uid: fbUser.uid,
-          name: (fbUser.displayName || 'Bengaluru Citizen').slice(0, 100),
-          email: (fbUser.email || 'user@sevaconnect.org').slice(0, 150),
-          phone: (fbUser.phoneNumber || '+91 98450 12345').slice(0, 20),
+          name: ((fbUser.displayName || 'Bengaluru Citizen').trim() || 'Bengaluru Citizen').slice(0, 100),
+          email: cleanEmail.length >= 3 ? cleanEmail : 'user@sevaconnect.org',
+          phone: cleanPhone.length >= 5 ? cleanPhone : '+91 98450 12345',
           role: storedRole,
-          locality: (locality || 'HSR Layout').slice(0, 80),
+          locality: cleanLocality,
           preferredCategories: (categories.length > 0 ? categories : ['Education', 'Food'])
             .slice(0, 10)
             .map((c) => c.slice(0, 40)),

@@ -660,13 +660,27 @@ export const DashboardsView: React.FC<DashboardsViewProps> = ({
             {!firebaseUser && (
               <button
                 type="button"
-                onClick={() => void loginWithGoogle('ngo', selectedLocality)}
+                onClick={async () => {
+                  setAdminActionError('');
+                  try {
+                    await loginWithGoogle('ngo', selectedLocality);
+                  } catch (err) {
+                    setAdminActionError(
+                      err instanceof Error ? err.message : 'Google Sign-In failed.'
+                    );
+                  }
+                }}
                 className="px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg"
               >
                 Sign in with Google
               </button>
             )}
           </div>
+          {adminActionError && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 font-medium text-left">
+              {adminActionError}
+            </div>
+          )}
         </div>
       );
     }
